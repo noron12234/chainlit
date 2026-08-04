@@ -227,6 +227,11 @@ copilot_build_dir = get_build_dir(os.path.join("libs", "copilot"), "copilot")
 
 app = FastAPI(lifespan=lifespan)
 
+# The event loop only keeps weak references to tasks, so a task whose only
+# reference was the create_task() call can be garbage collected before it
+# completes. Hold each one until it completes.
+_background_tasks: set[asyncio.Task] = set()
+
 sio = socketio.AsyncServer(cors_allowed_origins=[], async_mode="asgi")
 
 asgi_app = socketio.ASGIApp(socketio_server=sio, socketio_path="")
@@ -1277,7 +1282,9 @@ async def call_action(
     if callback:
         if not context.session.has_first_interaction:
             context.session.has_first_interaction = True
-            asyncio.create_task(context.emitter.init_thread(action.name))
+            _task = asyncio.create_task(context.emitter.init_thread(action.name))
+            _background_tasks.add(_task)
+            _task.add_done_callback(_background_tasks.discard)
 
         response = await callback(action)
     else:

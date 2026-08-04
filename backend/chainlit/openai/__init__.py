@@ -7,6 +7,11 @@ from chainlit.context import local_steps
 from chainlit.step import Step
 from chainlit.utils import check_module_version, timestamp_utc
 
+# The event loop only keeps weak references to tasks, so a task whose only
+# reference was the create_task() call can be garbage collected before it
+# completes. Hold each one until it completes.
+_background_tasks: set[asyncio.Task] = set()
+
 
 def instrument_openai():
     if not check_module_version("openai", "1.0.0"):
@@ -48,6 +53,8 @@ def instrument_openai():
             step.input = generation.prompt  # type: ignore
             step.output = generation.completion  # type: ignore
 
-        asyncio.create_task(step.send())
+        _task = asyncio.create_task(step.send())
+        _background_tasks.add(_task)
+        _task.add_done_callback(_background_tasks.discard)
 
     instrument_openai(None, on_new_generation)

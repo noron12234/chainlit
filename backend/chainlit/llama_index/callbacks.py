@@ -1,4 +1,5 @@
-from typing import Any, Dict, List, Optional
+import asyncio
+from typing import Any, Dict, List, Optional, Set
 
 from literalai import ChatGeneration, CompletionGeneration, GenerationMessage
 from llama_index.core.callbacks import TokenCountingHandler
@@ -37,6 +38,15 @@ class LlamaIndexCallbackHandler(TokenCountingHandler):
         )
 
         self.steps = {}
+        # The event loop only keeps weak references to tasks, so a task whose
+        # only reference was the create_task() call can be garbage collected
+        # before it completes. Hold each one until it completes.
+        self._background_tasks: Set[asyncio.Task] = set()
+
+    def _spawn(self, coro) -> None:
+        task = context_var.get().loop.create_task(coro)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
 
     def _get_parent_id(self, event_parent_id: Optional[str] = None) -> Optional[str]:
         if event_parent_id and event_parent_id in self.steps:
@@ -84,7 +94,7 @@ class LlamaIndexCallbackHandler(TokenCountingHandler):
         self.steps[event_id] = step
         step.start = utc_now()
         step.input = step_input or {}
-        context_var.get().loop.create_task(step.send())
+        self._spawn(step.send())
         return event_id
 
     def on_event_end(
@@ -106,7 +116,7 @@ class LlamaIndexCallbackHandler(TokenCountingHandler):
             response = payload.get(EventPayload.FUNCTION_OUTPUT)
             if response:
                 step.output = f"{response}"
-                context_var.get().loop.create_task(step.update())
+                self._spawn(step.update())
 
         elif event_type == CBEventType.QUERY:
             response = payload.get(EventPayload.RESPONSE)
@@ -124,7 +134,7 @@ class LlamaIndexCallbackHandler(TokenCountingHandler):
                     for idx, source in enumerate(source_nodes)
                 ]
                 step.output = f"Retrieved the following sources: {source_refs}"
-                context_var.get().loop.create_task(step.update())
+                self._spawn(step.update())
 
         elif event_type == CBEventType.RETRIEVE:
             sources = payload.get(EventPayload.NODES)
@@ -141,7 +151,7 @@ class LlamaIndexCallbackHandler(TokenCountingHandler):
                     for idx, source in enumerate(sources)
                 ]
                 step.output = f"Retrieved the following sources: {source_refs}"
-            context_var.get().loop.create_task(step.update())
+            self._spawn(step.update())
 
         elif event_type == CBEventType.LLM:
             formatted_messages = payload.get(EventPayload.MESSAGES)  # type: Optional[List[ChatMessage]]
@@ -191,11 +201,11 @@ class LlamaIndexCallbackHandler(TokenCountingHandler):
                     token_count=token_count,
                 )
 
-            context_var.get().loop.create_task(step.update())
+            self._spawn(step.update())
 
         else:
             step.output = payload
-            context_var.get().loop.create_task(step.update())
+            self._spawn(step.update())
 
         self.steps.pop(event_id, None)
 

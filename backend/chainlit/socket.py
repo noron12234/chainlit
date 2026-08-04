@@ -29,6 +29,11 @@ from chainlit.user_session import user_sessions
 
 WSGIEnvironment: TypeAlias = dict[str, Any]
 
+# The event loop only keeps weak references to tasks, so a task whose only
+# reference was the create_task() call can be garbage collected before it
+# completes. Hold each one until it completes.
+_background_tasks: set[asyncio.Task] = set()
+
 
 class WebSocketSessionAuth(TypedDict):
     sessionId: str
@@ -283,7 +288,9 @@ async def disconnect(sid):
             await asyncio.sleep(config.project.session_timeout)
             await clear(_sid)
 
-        asyncio.ensure_future(clear_on_timeout(sid))
+        _task = asyncio.ensure_future(clear_on_timeout(sid))
+        _background_tasks.add(_task)
+        _task.add_done_callback(_background_tasks.discard)
 
 
 @sio.on("stop")  # pyright: ignore [reportOptionalCall]
@@ -455,7 +462,11 @@ async def audio_chunk(sid, payload: InputAudioChunkPayload):
         and config.features.audio.enabled
         and config.code.on_audio_chunk
     ):
-        asyncio.create_task(config.code.on_audio_chunk(InputAudioChunk(**payload)))
+        _task = asyncio.create_task(
+            config.code.on_audio_chunk(InputAudioChunk(**payload))
+        )
+        _background_tasks.add(_task)
+        _task.add_done_callback(_background_tasks.discard)
 
 
 @sio.on("audio_end")
@@ -469,7 +480,9 @@ async def audio_end(sid):
 
         if not session.has_first_interaction:
             session.has_first_interaction = True
-            asyncio.create_task(context.emitter.init_thread("audio"))
+            _task = asyncio.create_task(context.emitter.init_thread("audio"))
+            _background_tasks.add(_task)
+            _task.add_done_callback(_background_tasks.discard)
 
         config: ChainlitConfig = session.get_config()  # type: ignore
 

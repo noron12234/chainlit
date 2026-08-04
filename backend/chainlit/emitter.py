@@ -29,6 +29,11 @@ from chainlit.types import (
 from chainlit.user import PersistedUser
 from chainlit.utils import utc_now
 
+# The event loop only keeps weak references to tasks, so a dispatched task
+# whose only reference was the create_task() call can be garbage collected
+# before it completes. Hold each one until it completes.
+_background_tasks: set[asyncio.Task] = set()
+
 
 class BaseChainlitEmitter:
     """
@@ -253,7 +258,9 @@ class ChainlitEmitter(BaseChainlitEmitter):
                 )
             except Exception as e:
                 logger.error(f"Error updating thread: {e}")
-            asyncio.create_task(self.session.flush_method_queue())
+            _task = asyncio.create_task(self.session.flush_method_queue())
+            _background_tasks.add(_task)
+            _task.add_done_callback(_background_tasks.discard)
 
     async def init_thread(self, interaction: str):
         await self.flush_thread_queues(interaction)
@@ -276,11 +283,15 @@ class ChainlitEmitter(BaseChainlitEmitter):
         message.created_at = utc_now()
         chat_context.add(message)
 
-        asyncio.create_task(message._create())
+        _task = asyncio.create_task(message._create())
+        _background_tasks.add(_task)
+        _task.add_done_callback(_background_tasks.discard)
 
         if not self.session.has_first_interaction:
             self.session.has_first_interaction = True
-            asyncio.create_task(self.init_thread(message.content))
+            _task = asyncio.create_task(self.init_thread(message.content))
+            _background_tasks.add(_task)
+            _task.add_done_callback(_background_tasks.discard)
 
         if file_refs:
             files = [
@@ -310,7 +321,9 @@ class ChainlitEmitter(BaseChainlitEmitter):
                 for element in message.elements:
                     await element.send(for_id=message.id)
 
-            asyncio.create_task(send_elements())
+            _task = asyncio.create_task(send_elements())
+            _background_tasks.add(_task)
+            _task.add_done_callback(_background_tasks.discard)
 
         return message
 
